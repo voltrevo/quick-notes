@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Quick Notes</title>
+  <style>
+    :root{
+      --bg:#0f1115; --panel:#161a22; --panel-2:#1b2130; --text:#e6e9ef; --muted:#9aa4b2; --accent:#7c93ff; --danger:#ff6b6b; --ok:#4dd88a; --border:#2a3244;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{margin:0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Arial, "Apple Color Emoji","Segoe UI Emoji"; background:var(--bg); color:var(--text);}
+    .wrap{max-width:900px; margin:0 auto; padding:20px;}
+    header{display:flex; align-items:center; gap:16px; margin-bottom:12px}
+    h1{font-size:20px; margin:0}
+    .hint{color:var(--muted); font-size:13px}
+
+    .composer{background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:12px; box-shadow:0 6px 24px rgba(0,0,0,.25)}
+    .composer textarea{width:100%; min-height:120px; resize:vertical; background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:12px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; font-size:14px; line-height:1.5}
+    .composer .row{display:flex; gap:8px; justify-content:space-between; align-items:center; margin-top:10px}
+    .btn{appearance:none; border:1px solid var(--border); background:transparent; color:var(--text); padding:8px 12px; border-radius:10px; cursor:pointer}
+    .btn.primary{background:var(--accent); border-color:transparent; color:#0b0e17; font-weight:600}
+    .btn:disabled{opacity:.5; cursor:not-allowed}
+
+    .lists{margin-top:18px; display:flex; flex-direction:column; gap:18px}
+    .section h2{font-size:12px; text-transform:uppercase; letter-spacing:.12em; color:var(--muted); margin:0 0 6px 2px}
+
+    .note{background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:12px 12px 8px 12px; position:relative; box-shadow:0 6px 24px rgba(0,0,0,.18)}
+    .note.dragging{opacity:.6}
+    .note header{display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 6px 0}
+    .meta{display:flex; gap:8px; align-items:center; color:var(--muted); font-size:12px}
+    .chip{padding:2px 8px; border:1px solid var(--border); border-radius:999px}
+    .note .tools{display:flex; gap:6px}
+    .iconbtn{
+      background:transparent;
+      border:1px solid var(--border);
+      width:32px; height:32px; border-radius:8px;
+      display:grid; place-items:center; cursor:pointer;
+      color:#cfd6e5;            /* brighter than --muted */
+    }
+    .iconbtn:hover{border-color:var(--accent); color:var(--accent)}
+    .iconbtn:focus-visible{
+      outline:2px solid var(--accent);
+      outline-offset:2px;
+    }
+    .iconbtn.pin.active{
+      background:rgba(124,147,255,.22);
+      border-color:var(--accent);
+      color:var(--accent);
+    }
+    .content{font-size:14px; line-height:1.6; word-wrap:break-word}
+    .content a{color:var(--accent)}
+    .editbox{width:100%; min-height:90px; resize:vertical; background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; font-size:14px}
+    .editbar{display:flex; gap:8px; margin-top:8px}
+
+    .drop-hint{border:2px dashed var(--border); border-radius:12px; padding:10px; text-align:center; color:var(--muted); display:none}
+    .dropzone.dragover .drop-hint{display:block}
+
+    @media (prefers-color-scheme: light){
+      .iconbtn{ color:#445066; }              /* readable on white */
+      .iconbtn.pin.active{ background:rgba(59,98,255,.16); }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Quick Notes</h1>
+      <div class="hint">Press <strong>⌘+Enter</strong> / <strong>Ctrl+Enter</strong> to add</div>
+    </header>
+
+    <section class="composer" aria-label="Add note">
+      <textarea id="composerInput" placeholder="Write a note…" spellcheck="false"></textarea>
+      <div class="row">
+        <div class="hint">Monospace input • URLs will auto‑link</div>
+        <div style="display:flex; gap:8px;">
+          <button id="addBtn" class="btn primary">Add note</button>
+          <button id="clearBtn" class="btn" title="Clear input">Clear</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="lists">
+      <div class="section" id="pinnedSection" style="display:none;">
+        <h2>Pinned</h2>
+        <div id="pinnedList" class="dropzone" aria-live="polite"></div>
+        <div class="drop-hint">Drag pinned notes to reorder</div>
+      </div>
+      <div class="section">
+        <h2>Recent</h2>
+        <div id="recentList" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  (function(){
+    /*** State ***/
+    /** Each note: { id, content, createdAt:number, pinned:boolean, pinRank:number|null, editing:boolean }
+     *  - pinRank establishes order among pinned; larger number means lower priority.
+     */
+    const storeKey = 'notes-app.v1';
+    let notes = load();
+
+    // Utility — ID
+    const newId = () => 'n_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+    // Utility — Escape then linkify (URLs → <a>)
+    function linkify(text){
+      const esc = (s)=>s.replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+      // Basic URL regex (http/https) and naked domains with TLD
+      const urlRe = /(?:(https?:\/\/)[^\s]+)|(?:\b((?:[a-z0-9-]+\.)+[a-z]{2,})(?:\/[\w\-./?%&=#]*)?)/gi;
+      return esc(text).replace(urlRe, (m, hasProto) => {
+        let href = m;
+        if(!hasProto) href = 'https://' + m;
+        return `<a href="${href}" target="_blank" rel="noopener noreferrer">${m}</a>`;
+      });
+    }
+
+    // Persistence
+    function save(){
+      localStorage.setItem(storeKey, JSON.stringify(notes));
+    }
+    function load(){
+      try{
+        const raw = localStorage.getItem(storeKey);
+        if(!raw) return [];
+        const arr = JSON.parse(raw);
+        return Array.isArray(arr) ? arr : [];
+      }catch{ return []; }
+    }
+
+    // Sorting / Partition
+    function getPinned(){
+      return notes.filter(n=>n.pinned).sort((a,b)=> (a.pinRank??0) - (b.pinRank??0));
+    }
+    function getRecent(){
+      return notes.filter(n=>!n.pinned).sort((a,b)=> b.createdAt - a.createdAt);
+    }
+
+    // Render
+    const pinnedSection = document.getElementById('pinnedSection');
+    const pinnedList = document.getElementById('pinnedList');
+    const recentList = document.getElementById('recentList');
+
+    function render(){
+      // Toggle pinned section visibility
+      const pinned = getPinned();
+      pinnedSection.style.display = pinned.length ? '' : 'none';
+
+      // Render pinned
+      pinnedList.innerHTML = '';
+      pinned.forEach((n, idx)=> pinnedList.appendChild(renderNote(n, idx, true)));
+
+      // Render recent (unPinned)
+      const recent = getRecent();
+      recentList.innerHTML = '';
+      recent.forEach((n)=> recentList.appendChild(renderNote(n, null, false)));
+    }
+
+    // Create note element
+    function renderNote(note, pinnedIndex, isPinned){
+      const el = document.createElement('article');
+      el.className = 'note';
+      el.dataset.id = note.id;
+
+      // Drag only if pinned
+      if(isPinned){
+        el.setAttribute('draggable', 'true');
+        el.addEventListener('dragstart', (e)=>{
+          el.classList.add('dragging');
+          e.dataTransfer.setData('text/plain', note.id);
+          e.dataTransfer.effectAllowed = 'move';
+        });
+        el.addEventListener('dragend', ()=> el.classList.remove('dragging'));
+      }
+
+      const head = document.createElement('header');
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const date = new Date(note.createdAt);
+      const time = document.createElement('span');
+      time.textContent = date.toLocaleString();
+      meta.appendChild(time);
+      if(isPinned){
+        const chip = document.createElement('span');
+        chip.className = 'chip';
+        chip.textContent = 'Pinned';
+        meta.appendChild(chip);
+      }
+
+      const tools = document.createElement('div');
+      tools.className = 'tools';
+
+      const pinBtn = iconButton(pinSvg(), 'Pin / Unpin');
+      pinBtn.classList.add('pin');
+      if(note.pinned) pinBtn.classList.add('active');
+      pinBtn.addEventListener('click', ()=> togglePin(note.id));
+
+      const editBtn = iconButton(pencilSvg(), 'Edit note');
+      editBtn.addEventListener('click', ()=> beginEdit(note.id));
+
+      tools.append(pinBtn, editBtn);
+      head.append(meta, tools);
+      el.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'content';
+
+      if(note.editing){
+        // Editing UI
+        const ta = document.createElement('textarea');
+        ta.className = 'editbox';
+        ta.value = note.content;
+        ta.addEventListener('keydown', (e)=>{
+          if((e.metaKey||e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); commitEdit(note.id, ta.value); }
+          if(e.key === 'Escape'){ e.preventDefault(); cancelEdit(note.id); }
+        });
+        body.appendChild(ta);
+
+        const bar = document.createElement('div');
+        bar.className = 'editbar';
+        const saveBtn = button('Save', 'btn primary');
+        saveBtn.addEventListener('click', ()=> commitEdit(note.id, ta.value));
+        const cancelBtn = button('Cancel', 'btn');
+        cancelBtn.addEventListener('click', ()=> cancelEdit(note.id));
+        bar.append(saveBtn, cancelBtn);
+        body.appendChild(bar);
+      } else {
+        body.innerHTML = linkify(note.content).replace(/\n/g,'<br>');
+      }
+
+      el.appendChild(body);
+      return el;
+    }
+
+    function button(text, cls){ const b=document.createElement('button'); b.textContent=text; b.className=cls; return b; }
+    function iconButton(svg, title){ const b=document.createElement('button'); b.className='iconbtn'; b.title=title; b.innerHTML=svg; return b; }
+
+    function pencilSvg(){
+      return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+        xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25z"
+              stroke="currentColor" stroke-width="1.8" fill="none"
+              vector-effect="non-scaling-stroke"/>
+        <path d="M14.06 4.94l3.75 3.75 1.69-1.69a1.5 1.5 0 0 0 0-2.12l-1.63-1.63a1.5 1.5 0 0 0-2.12 0L14.06 4.94z"
+              fill="currentColor"/>
+      </svg>`;
+    }
+
+    function pinSvg(){
+      return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+        xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <path d="M9 3l6 6-2 2 5 5-1.5 1.5-5-5-2 2-6-6L9 3z"
+              fill="currentColor"/>
+      </svg>`;
+    }
+
+    // Actions
+    function addNote(text){
+      const content = text.trim();
+      if(!content) return;
+      const maxRank = notes.filter(n=>n.pinned).reduce((m,n)=> Math.max(m, n.pinRank??0), 0);
+      notes.push({ id:newId(), content, createdAt:Date.now(), pinned:false, pinRank:null, editing:false });
+      save();
+      render();
+    }
+    function togglePin(id){
+      const n = notes.find(x=>x.id===id); if(!n) return;
+      if(n.pinned){
+        n.pinned = false; n.pinRank = null; // return to chronological bucket
+      } else {
+        const max = notes.filter(x=>x.pinned).reduce((m,x)=>Math.max(m, x.pinRank??0), 0);
+        n.pinned = true; n.pinRank = max + 1; // append to end of pinned list
+      }
+      save(); render();
+    }
+    function beginEdit(id){ const n=notes.find(x=>x.id===id); if(!n) return; n.editing=true; save(); render(); }
+    function cancelEdit(id){ const n=notes.find(x=>x.id===id); if(!n) return; n.editing=false; save(); render(); }
+    function commitEdit(id, newText){
+      const n=notes.find(x=>x.id===id); if(!n) return;
+      n.content = newText; n.editing=false; save(); render();
+    }
+
+    // Drag & drop for pinned notes
+    pinnedList.addEventListener('dragover', (e)=>{
+      e.preventDefault();
+      const dragging = document.querySelector('.note.dragging');
+      if(!dragging) return;
+      const after = getDragAfterElement(pinnedList, e.clientY);
+      if(after == null){ pinnedList.appendChild(dragging); }
+      else { pinnedList.insertBefore(dragging, after); }
+      pinnedList.parentElement.classList.add('dragover');
+    });
+    pinnedList.addEventListener('dragleave', ()=> pinnedList.parentElement.classList.remove('dragover'));
+    pinnedList.addEventListener('drop', ()=>{
+      pinnedList.parentElement.classList.remove('dragover');
+      // Recompute pinRank order according to DOM
+      const ids = Array.from(pinnedList.querySelectorAll('.note')).map(n=>n.dataset.id);
+      notes.filter(n=>n.pinned).forEach(n=>{ n.pinRank = ids.indexOf(n.id); });
+      save(); render();
+    });
+
+    function getDragAfterElement(container, y){
+      const els = [...container.querySelectorAll('.note:not(.dragging)')];
+      return els.reduce((closest, child)=>{
+        const box = child.getBoundingClientRect();
+        const offset = y - box.top - box.height / 2;
+        if (offset < 0 && offset > closest.offset){ return { offset, element: child }; }
+        else return closest;
+      }, { offset: Number.NEGATIVE_INFINITY, element: null }).element;
+    }
+
+    // Composer wiring
+    const input = document.getElementById('composerInput');
+    const addBtn = document.getElementById('addBtn');
+    const clearBtn = document.getElementById('clearBtn');
+
+    function submitFromComposer(){ addNote(input.value); input.value=''; input.focus(); }
+
+    addBtn.addEventListener('click', submitFromComposer);
+    clearBtn.addEventListener('click', ()=>{ input.value=''; input.focus(); });
+    input.addEventListener('keydown', (e)=>{
+      if((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submitFromComposer(); }
+    });
+
+    // Global: also allow Cmd/Ctrl+Enter when editing a specific note (handled in textarea keydown above)
+
+    // Initial render
+    render();
+  })();
+  </script>
+</body>
+</html>
